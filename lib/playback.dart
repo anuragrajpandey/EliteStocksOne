@@ -98,6 +98,18 @@ class PlaybackBufferPolicy {
   // unbounded cache. Android TV uses the separately bounded Media3 profile.
   static const maxMemoryBytes = 128 * 1024 * 1024;
 
+  // Native Media3 playback was retired, so libmpv now runs on every Android
+  // device, including low-RAM TV boxes. A 128 MiB demuxer window there causes
+  // heavy GC/low-memory-killer pressure and starves the main thread, which is
+  // a common trigger for ANRs the moment a video starts. Cap it on Android.
+  static const androidMemoryBytes = 64 * 1024 * 1024;
+  static const androidTelevisionMemoryBytes = 32 * 1024 * 1024;
+
+  static int memoryBytesFor(TargetPlatform platform, {bool television = false}) {
+    if (platform != TargetPlatform.android) return maxMemoryBytes;
+    return television ? androidTelevisionMemoryBytes : androidMemoryBytes;
+  }
+
   // Do not let already-played packets consume the forward-buffer budget. A
   // small back buffer is still useful for quick backwards seeks.
   static const maxBackBufferBytes = 16 * 1024 * 1024;
@@ -124,9 +136,7 @@ class PlaybackBufferPolicy {
   }
 }
 
-const streamingPlayerConfiguration = PlayerConfiguration(
-  bufferSize: PlaybackBufferPolicy.maxMemoryBytes,
-  protocolWhitelist: [
+const _streamingProtocols = [
     'udp',
     'rtp',
     'tcp',
@@ -142,7 +152,23 @@ const streamingPlayerConfiguration = PlayerConfiguration(
     'mms',
     'mmsh',
     'mmst',
-  ],
+];
+
+const streamingPlayerConfiguration = PlayerConfiguration(
+  bufferSize: PlaybackBufferPolicy.maxMemoryBytes,
+  protocolWhitelist: _streamingProtocols,
+);
+
+/// Platform-aware configuration: bounded memory on Android phones and TVs.
+PlayerConfiguration streamingPlayerConfigurationFor(
+  TargetPlatform platform, {
+  bool television = false,
+}) => PlayerConfiguration(
+  bufferSize: PlaybackBufferPolicy.memoryBytesFor(
+    platform,
+    television: television,
+  ),
+  protocolWhitelist: _streamingProtocols,
 );
 
 /// Android's embedded MediaCodec surface is substantially more reliable on TV
@@ -667,7 +693,12 @@ class PlaybackController extends ChangeNotifier {
 
   void _ensurePlayer() {
     if (player != null) return;
-    player = Player(configuration: streamingPlayerConfiguration);
+    player = Player(
+      configuration: streamingPlayerConfigurationFor(
+        defaultTargetPlatform,
+        television: DeviceProfile.isTelevision,
+      ),
+    );
     controller = createVideoController(player!);
     _nativeSetup = configureStreamingPlayer(player!).catchError((_) {});
     _posSub = player!.stream.position.listen(_onPosition);

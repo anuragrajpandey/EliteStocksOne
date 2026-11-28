@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'device_profile.dart';
 import 'playback.dart';
 
 /// A second, independent libmpv player used for split-screen ("watch two at
@@ -24,7 +25,12 @@ class SplitController extends ChangeNotifier {
       throw StateError('The selected item has no valid stream address.');
     }
     if (player == null) {
-      player = Player(configuration: streamingPlayerConfiguration);
+      player = Player(
+        configuration: streamingPlayerConfigurationFor(
+          defaultTargetPlatform,
+          television: DeviceProfile.isTelevision,
+        ),
+      );
       controller = createVideoController(player!);
       _nativeSetup = configureStreamingPlayer(player!).catchError((_) {});
     }
