@@ -56,7 +56,7 @@ class AppDiagnostics {
         _events.add(LumenDiagnosticEvent(time: time, area: area, message: message));
       }
       if (_events.isNotEmpty) {
-        record('App', 'Previous session ended unexpectedly or was closed before its final state was saved.');
+        record('App', 'Restored diagnostic events from the previous app session.');
       }
     } catch (_) {
       // A broken preferences store must never prevent app startup.
