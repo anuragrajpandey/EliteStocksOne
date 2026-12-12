@@ -999,14 +999,68 @@ class CatalogCache {
     String kind,
     Future<List<Category>> Function() fetch,
   ) async {
-    final categories = await fetch();
-    await CatalogStore.instance.replaceCategories(
-      client.catalogScope,
-      kind,
-      categories,
-      generation: _generation(),
+    try {
+      final categories = await _retryRequest(fetch);
+      await CatalogStore.instance.replaceCategories(
+        client.catalogScope,
+        kind,
+        categories,
+        generation: _generation(),
+      );
+      return categories;
+    } catch (error) {
+      AppDiagnostics.instance.record(
+        'Catalog',
+        'Initial ' + kind + ' category preload failed (' +
+            error.runtimeType.toString() + '); using cached categories.',
+      );
+      return CatalogStore.instance.categories(client.catalogScope, kind);
+    }
+  }
+
+  Future<T> _retryRequest<T>(
+    Future<T> Function() request, {
+    int attempts = 3,
+  }) async {
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var attempt = 0; attempt < attempts; attempt++) {
+      try {
+        return await request();
+      } catch (error, stack) {
+        lastError = error;
+        lastStack = stack;
+        if (attempt + 1 < attempts) {
+          await Future<void>.delayed(
+            Duration(milliseconds: 400 * (attempt + 1)),
+          );
+        }
+      }
+    }
+    Error.throwWithStackTrace(
+      lastError ?? StateError('Catalog request failed.'),
+      lastStack ?? StackTrace.current,
     );
-    return categories;
+  }
+
+  Future<int> _preloadBucket<T>(
+    String kind,
+    String bucket,
+    Future<List<T>> Function() fetch,
+    Future<bool> Function(List<T> items, int generation) write,
+  ) async {
+    try {
+      final items = await _retryRequest(fetch);
+      await write(items, _generation());
+      return items.length;
+    } catch (error) {
+      AppDiagnostics.instance.record(
+        'Catalog',
+        kind + ' category preload failed (' + error.runtimeType.toString() +
+            '); retained cached content.',
+      );
+      return 0;
+    }
   }
 
   Future<void> _preloadVod(
@@ -1016,40 +1070,30 @@ class CatalogCache {
     required void Function(int done, int total, int count) onProgress,
   }) async {
     if (categories.isEmpty) {
-      final items = await client.vodStreams(null);
-      if (items.isNotEmpty) {
-        await CatalogStore.instance.replaceVod(
-          scope,
-          '*',
-          items,
-          generation: _generation(),
-        );
-      }
-      onProgress(1, 1, items.length);
+      final count = await _preloadBucket<VodStream>(
+        'movie', '*', () => client.vodStreams(null),
+        (items, generation) => CatalogStore.instance.replaceVod(
+          scope, '*', items, generation: generation,
+        ),
+      );
+      onProgress(1, 1, count);
       return;
     }
     var count = 0;
     const batchSize = 3;
     for (var start = 0; start < categories.length; start += batchSize) {
       final batch = categories.skip(start).take(batchSize).toList();
-      final results = await Future.wait(
-        batch.map((category) async {
-          final items = await client.vodStreams(category.id);
-          await CatalogStore.instance.replaceVod(
-            scope,
-            category.id,
-            items,
-            generation: _generation(),
-          );
-          return items.length;
-        }),
-      );
+      final results = await Future.wait(batch.map((category) =>
+        _preloadBucket<VodStream>(
+          'movie', category.id, () => client.vodStreams(category.id),
+          (items, generation) => CatalogStore.instance.replaceVod(
+            scope, category.id, items, generation: generation,
+          ),
+        ),
+      ));
       count += results.fold<int>(0, (sum, value) => sum + value);
-      onProgress(
-        (start + batch.length).clamp(0, categories.length),
-        categories.length,
-        count,
-      );
+      onProgress((start + batch.length).clamp(0, categories.length),
+          categories.length, count);
       await Future<void>.delayed(Duration.zero);
     }
   }
@@ -1061,40 +1105,30 @@ class CatalogCache {
     required void Function(int done, int total, int count) onProgress,
   }) async {
     if (categories.isEmpty) {
-      final items = await client.series(null);
-      if (items.isNotEmpty) {
-        await CatalogStore.instance.replaceSeries(
-          scope,
-          '*',
-          items,
-          generation: _generation(),
-        );
-      }
-      onProgress(1, 1, items.length);
+      final count = await _preloadBucket<Series>(
+        'series', '*', () => client.series(null),
+        (items, generation) => CatalogStore.instance.replaceSeries(
+          scope, '*', items, generation: generation,
+        ),
+      );
+      onProgress(1, 1, count);
       return;
     }
     var count = 0;
     const batchSize = 3;
     for (var start = 0; start < categories.length; start += batchSize) {
       final batch = categories.skip(start).take(batchSize).toList();
-      final results = await Future.wait(
-        batch.map((category) async {
-          final items = await client.series(category.id);
-          await CatalogStore.instance.replaceSeries(
-            scope,
-            category.id,
-            items,
-            generation: _generation(),
-          );
-          return items.length;
-        }),
-      );
+      final results = await Future.wait(batch.map((category) =>
+        _preloadBucket<Series>(
+          'series', category.id, () => client.series(category.id),
+          (items, generation) => CatalogStore.instance.replaceSeries(
+            scope, category.id, items, generation: generation,
+          ),
+        ),
+      ));
       count += results.fold<int>(0, (sum, value) => sum + value);
-      onProgress(
-        (start + batch.length).clamp(0, categories.length),
-        categories.length,
-        count,
-      );
+      onProgress((start + batch.length).clamp(0, categories.length),
+          categories.length, count);
       await Future<void>.delayed(Duration.zero);
     }
   }
@@ -1106,40 +1140,30 @@ class CatalogCache {
     required void Function(int done, int total, int count) onProgress,
   }) async {
     if (categories.isEmpty) {
-      final items = await client.liveStreams(null);
-      if (items.isNotEmpty) {
-        await CatalogStore.instance.replaceLive(
-          scope,
-          '*',
-          items,
-          generation: _generation(),
-        );
-      }
-      onProgress(1, 1, items.length);
+      final count = await _preloadBucket<LiveStream>(
+        'live', '*', () => client.liveStreams(null),
+        (items, generation) => CatalogStore.instance.replaceLive(
+          scope, '*', items, generation: generation,
+        ),
+      );
+      onProgress(1, 1, count);
       return;
     }
     var count = 0;
     const batchSize = 3;
     for (var start = 0; start < categories.length; start += batchSize) {
       final batch = categories.skip(start).take(batchSize).toList();
-      final results = await Future.wait(
-        batch.map((category) async {
-          final items = await client.liveStreams(category.id);
-          await CatalogStore.instance.replaceLive(
-            scope,
-            category.id,
-            items,
-            generation: _generation(),
-          );
-          return items.length;
-        }),
-      );
+      final results = await Future.wait(batch.map((category) =>
+        _preloadBucket<LiveStream>(
+          'live', category.id, () => client.liveStreams(category.id),
+          (items, generation) => CatalogStore.instance.replaceLive(
+            scope, category.id, items, generation: generation,
+          ),
+        ),
+      ));
       count += results.fold<int>(0, (sum, value) => sum + value);
-      onProgress(
-        (start + batch.length).clamp(0, categories.length),
-        categories.length,
-        count,
-      );
+      onProgress((start + batch.length).clamp(0, categories.length),
+          categories.length, count);
       await Future<void>.delayed(Duration.zero);
     }
   }
