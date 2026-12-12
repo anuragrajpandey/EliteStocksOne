@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'catalog_store.dart';
+import 'diagnostics.dart';
 import 'models.dart';
 import 'xtream.dart';
 
@@ -338,6 +339,9 @@ class CatalogCache {
     final fresh =
         (await _retry(() => _requests.run(fetch, priority: priority))) ??
         const <Category>[];
+    if (fresh.isEmpty && previous.isEmpty && !client.creds.isM3u) {
+      AppDiagnostics.instance.record('Catalog', '$kind categories returned no data after three attempts.');
+    }
     final reliable = fresh.isNotEmpty || previous.isEmpty ? fresh : previous;
     if (fresh.isNotEmpty || client.creds.isM3u) {
       await CatalogStore.instance.replaceCategories(
@@ -373,7 +377,8 @@ class CatalogCache {
       List<T> fresh;
       try {
         fresh = await _requests.run(fetch, priority: priority);
-      } catch (_) {
+      } catch (error) {
+        AppDiagnostics.instance.record('Catalog', 'Content request failed (${error.runtimeType}); ${cached.isEmpty ? 'no cached items available' : 'showing cached content'}.');
         if (epoch == _epoch && identical(_owner, client)) setMemory(cached);
         return cached;
       }
@@ -1338,7 +1343,9 @@ class CatalogCache {
       try {
         final result = await fetch();
         if (result.isNotEmpty) return result;
-      } catch (_) {}
+      } catch (error) {
+        AppDiagnostics.instance.record('Catalog', 'Category request attempt ${attempt + 1}/3 failed (${error.runtimeType}).');
+      }
       if (attempt < 2) {
         await Future<void>.delayed(Duration(milliseconds: 350 * (attempt + 1)));
       }

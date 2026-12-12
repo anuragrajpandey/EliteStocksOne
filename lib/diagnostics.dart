@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io' show Platform;
+
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:ui' show Rect;
 
 import 'package:device_info_plus/device_info_plus.dart';
@@ -27,14 +30,54 @@ class LumenDiagnosticEvent {
 
 /// Builds support reports without collecting or uploading user data.
 ///
-/// Events are deliberately bounded and memory-only. Reports exclude provider
-/// addresses, credentials, playlist URLs, account names and media history.
+/// Events are bounded and persisted locally so the next launch can report a
+/// crash from the previous session. Nothing is uploaded automatically.
 class AppDiagnostics {
   AppDiagnostics._();
 
   static final AppDiagnostics instance = AppDiagnostics._();
   static const int _eventLimit = 40;
   final List<LumenDiagnosticEvent> _events = [];
+  static const String _storageKey = 'elitestocks_one_diagnostic_events_v1';
+  Future<void> _writeQueue = Future<void>.value();
+
+  /// Restore the previous session's safe events before recording this launch.
+  Future<void> restorePreviousSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_storageKey) ?? const <String>[];
+      for (final raw in saved.reversed) {
+        final value = jsonDecode(raw);
+        if (value is! Map) continue;
+        final time = DateTime.tryParse('${value['time'] ?? ''}');
+        final area = redactDiagnosticText('${value['area'] ?? ''}').trim();
+        final message = redactDiagnosticText('${value['message'] ?? ''}').trim();
+        if (time == null || area.isEmpty || message.isEmpty) continue;
+        _events.add(LumenDiagnosticEvent(time: time, area: area, message: message));
+      }
+      if (_events.isNotEmpty) {
+        record('App', 'Restored diagnostic events from the previous app session.');
+      }
+    } catch (_) {
+      // A broken preferences store must never prevent app startup.
+    }
+  }
+
+  void _persist() {
+    final snapshot = _events.map((event) => jsonEncode({
+      'time': event.time.toIso8601String(),
+      'area': event.area,
+      'message': event.message,
+    })).toList(growable: false);
+    _writeQueue = _writeQueue.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList(_storageKey, snapshot);
+      } catch (_) {
+        // Diagnostics are best-effort and must not affect normal operation.
+      }
+    });
+  }
 
   List<LumenDiagnosticEvent> get events => List.unmodifiable(_events);
 
@@ -53,6 +96,7 @@ class AppDiagnostics {
     if (_events.length > _eventLimit) {
       _events.removeRange(_eventLimit, _events.length);
     }
+    _persist();
   }
 
   static String sourceLabel(XtreamCredentials credentials) {
