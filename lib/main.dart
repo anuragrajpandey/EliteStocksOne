@@ -37,11 +37,12 @@ import 'screens/viewer_picker_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppDiagnostics.instance.restorePreviousSession();
   final previousFlutterError = FlutterError.onError;
   FlutterError.onError = (details) {
     AppDiagnostics.instance.record(
       'App',
-      'Framework error (${details.exception.runtimeType})',
+      'Framework error (${details.exception.runtimeType}): ${details.exceptionAsString()}\n${details.stack?.toString().split('\n').take(8).join('\n') ?? ''}',
     );
     if (previousFlutterError != null) {
       previousFlutterError(details);
@@ -53,7 +54,7 @@ Future<void> main() async {
   PlatformDispatcher.instance.onError = (error, stack) {
     AppDiagnostics.instance.record(
       'App',
-      'Unhandled error (${error.runtimeType})',
+      'Unhandled error (${error.runtimeType}): $error\n${stack.toString().split('\n').take(8).join('\n')}',
     );
     return previousPlatformError?.call(error, stack) ?? false;
   };
